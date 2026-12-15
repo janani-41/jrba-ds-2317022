@@ -47,3 +47,68 @@ def test_bonferroni_multiplies_and_caps():
 
 def test_mape_skips_zero_actuals():
     assert stats_utils.mape([100, 0, 200], [90, 5, 230]) == 12.5
+
+
+def test_pct_change_zero_old_raises():
+    with pytest.raises(ZeroDivisionError):
+        stats_utils.pct_change(0, 100)
+
+
+def test_clean_orders_does_not_mutate_input(tmp_path):
+    csv_file = tmp_path / "mini.csv"
+    csv_file.write_text(
+        "order_id,order_date,customer_id,state,zone,category,quantity,unit_price,payment,courier,delivered_late,returned\n"
+        "NH10001,07-04-2025,C1001,Tamil Nadu,Tamil Nadu, saree ,2,\"Rs 1,250\",cod,Vel Couriers,Yes,No\n",
+        encoding="utf-8",
+    )
+    raw = analysis.load_raw(str(csv_file))
+    raw_copy = raw.copy()
+    cleaned = analysis.clean_orders(raw)
+    assert raw.equals(raw_copy)
+    assert cleaned.loc[0, "category"] == "Saree"
+    assert cleaned.loc[0, "payment"] == "COD"
+    assert cleaned.loc[0, "revenue"] == 2500
+
+
+def test_kpis_and_late_rate_table(orders):
+    metrics = analysis.kpis(orders)
+    assert metrics["revenue"] == 2926610
+    assert metrics["aov"] == 2447.0
+    tbl = analysis.late_rate_table(orders)
+    assert tbl.loc["Vel Couriers", "All"] == 10.8
+    assert tbl.loc["SwiftShip", "All"] == 15.9
+
+
+def test_sql_queries_output(orders):
+    res = analysis.run_queries(orders, "queries.sql")
+    assert set(res.keys()) == {
+        "revenue_by_category",
+        "top_customers",
+        "monthly_summary",
+        "late_by_courier_zone",
+    }
+    assert len(res["top_customers"]) == 5
+    assert res["revenue_by_category"].iloc[0]["category"] == "Saree"
+
+
+def test_analysis_main_prints_summary(capsys):
+    rc = analysis.main(["data/orders.csv"])
+    captured = capsys.readouterr().out
+    assert rc == 0
+    assert "Clean rows: 1196" in captured
+    assert "Revenue: Rs 2926610" in captured
+
+
+def test_srm_and_proportion_test():
+    assert abtest.srm_check(5000, 5300) == 0.0031
+    res = abtest.proportion_test(200, 5000, 250, 5000)
+    assert res["z"] == 2.412
+    assert res["p_value"] == 0.0159
+
+
+def test_forecast_mae_mape_and_what_if():
+    assert forecast.mae([10, 20], [12, 17]) == 2.5
+    assert forecast.mape([100, 200], [110, 180]) == 10.0
+    df = forecast.load_weekly("data/weekly_orders.csv")
+    full_model = forecast.fit_model(df)
+    assert forecast.what_if(full_model, 107, 1, 25, 15) == (721, 680, 761)
